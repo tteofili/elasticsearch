@@ -10,6 +10,7 @@
 package org.elasticsearch.index.codec.vectors.ash;
 
 import org.apache.lucene.index.VectorSimilarityFunction;
+import org.elasticsearch.index.codec.vectors.diskbbq.quantize.ListQuery;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.PreparedQuery;
 import org.elasticsearch.simdvec.ESVectorUtil;
 import org.elasticsearch.test.ESTestCase;
@@ -33,7 +34,7 @@ public class AshQueryEncoderTests extends ESTestCase {
         return v;
     }
 
-    private static double distance(PreparedQuery prepared, int latentDimension) throws IOException {
+    private static double distance(ListQuery prepared, int latentDimension) throws IOException {
         float[] exact = new float[latentDimension];
         float[] served = new float[latentDimension];
         prepared.exactLatent(exact);
@@ -66,25 +67,21 @@ public class AshQueryEncoderTests extends ESTestCase {
     public void testAshProjectsTheQueryOnceWhateverTheList() throws IOException {
         AshProjectionMatrix matrix = randomMatrix(2);
         float[] query = randomVector(1);
-        PreparedQuery prepared = new AshQueryEncoder(matrix, 2, 4, VectorSimilarityFunction.DOT_PRODUCT, ordinal -> new float[DIM]).prepare(
+        PreparedQuery prepared = new AshQueryEncoder(matrix, 4, VectorSimilarityFunction.DOT_PRODUCT, ordinal -> new float[DIM]).prepare(
             query
         );
         float[] first = new float[matrix.nDims()];
         float[] second = new float[matrix.nDims()];
-        prepared.forList(0);
-        prepared.servedLatent(first);
-        prepared.forList(randomIntBetween(1, 1000));
-        prepared.servedLatent(second);
+        prepared.forList(0).servedLatent(first);
+        prepared.forList(randomIntBetween(1, 1000)).servedLatent(second);
         assertArrayEquals(first, second, 0f);
     }
 
     public void testAshWithoutQueryQuantizationServesTheInt8Projection() throws IOException {
         AshProjectionMatrix matrix = randomMatrix(1);
         float[] query = randomVector(1);
-        PreparedQuery prepared = new AshQueryEncoder(matrix, 1, 0, VectorSimilarityFunction.DOT_PRODUCT, ordinal -> new float[DIM]).prepare(
-            query
-        );
-        prepared.forList(0);
+        ListQuery prepared = new AshQueryEncoder(matrix, 0, VectorSimilarityFunction.DOT_PRODUCT, ordinal -> new float[DIM]).prepare(query)
+            .forList(0);
         float[] served = new float[matrix.nDims()];
         prepared.servedLatent(served);
         assertArrayEquals(matrix.projectQuery(query), served, 0f);
@@ -97,14 +94,9 @@ public class AshQueryEncoderTests extends ESTestCase {
         float[] query = randomVector(1);
         double previous = Double.MAX_VALUE;
         for (int queryBits : new int[] { 1, 2, 4, 8 }) {
-            PreparedQuery prepared = new AshQueryEncoder(
-                matrix,
-                1,
-                queryBits,
-                VectorSimilarityFunction.DOT_PRODUCT,
-                ordinal -> new float[DIM]
-            ).prepare(query);
-            prepared.forList(0);
+            ListQuery prepared = new AshQueryEncoder(matrix, queryBits, VectorSimilarityFunction.DOT_PRODUCT, ordinal -> new float[DIM])
+                .prepare(query)
+                .forList(0);
             double error = distance(prepared, matrix.nDims());
             assertThat("queryBits=" + queryBits, error, lessThan(previous));
             previous = error;
@@ -115,14 +107,14 @@ public class AshQueryEncoderTests extends ESTestCase {
         float[] projected = { -2f, 0f, 1f, 6f };
         int[] levels = new int[projected.length];
         AshQueryEncoder.Grid grid = AshQueryEncoder.quantizeToLevels(projected, projected.length, 2, levels);
-        assertThat((double) grid.min(), closeTo(-2.0, 0));
-        assertThat((double) grid.inverse(), closeTo(8.0 / 3, 1e-6));
+        assertThat((double) grid.lower(), closeTo(-2.0, 0));
+        assertThat((double) grid.step(), closeTo(8.0 / 3, 1e-6));
         assertArrayEquals(new int[] { 0, 1, 1, 3 }, levels);
         // and a constant query does not divide by zero
         int[] constant = new int[3];
         AshQueryEncoder.Grid flat = AshQueryEncoder.quantizeToLevels(new float[] { 1f, 1f, 1f }, 3, 4, constant);
-        assertThat((double) flat.inverse(), closeTo(0.0, 0));
-        assertThat((double) flat.scale(), greaterThan(0.0));
+        assertThat((double) flat.step(), closeTo(0.0, 0));
+        assertThat((double) flat.levelsPerUnit(), greaterThan(0.0));
         assertArrayEquals(new int[] { 0, 0, 0 }, constant);
     }
 }

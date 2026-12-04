@@ -15,8 +15,6 @@ import org.elasticsearch.index.codec.vectors.diskbbq.calibrate.ClusteredSample;
 import org.elasticsearch.index.codec.vectors.diskbbq.calibrate.DistortionRateQuantizer;
 import org.elasticsearch.index.codec.vectors.diskbbq.calibrate.EncoderDistortionRateQuantizer;
 import org.elasticsearch.index.codec.vectors.diskbbq.calibrate.RotationKind;
-import org.elasticsearch.index.codec.vectors.diskbbq.quantize.AffineDocDecoder;
-import org.elasticsearch.index.codec.vectors.diskbbq.quantize.DocDecoder;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.DocEncoder;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.PreparedQuery;
 import org.elasticsearch.simdvec.ESVectorUtil;
@@ -40,7 +38,8 @@ public final class AshDistortionRateQuantizer extends EncoderDistortionRateQuant
     private final int queryBits;
     private final RotationKind kind;
     private final AsymmetricHashingQuantizer quantizer;
-    private final float[] w; // W, row-major (dimension x latent dimension)
+    // the projection matrix that takes a latent vector back to the original space, row-major (dimension x latent dimension)
+    private final float[] latentToOriginal;
 
     /**
      * @param matrix the projection matrix, W transposed, as a segment stores it
@@ -65,7 +64,7 @@ public final class AshDistortionRateQuantizer extends EncoderDistortionRateQuant
         );
         int dimension = matrix.originalDim();
         int latent = matrix.nDims();
-        this.w = ESVectorUtil.transposeMatrix(matrix.wT(), latent, dimension);
+        this.latentToOriginal = ESVectorUtil.transposeMatrix(matrix.wT(), latent, dimension);
     }
 
     /** Learns the projection matrix from a sample of the corpus the way a segment writer does, from its configuration. */
@@ -135,7 +134,7 @@ public final class AshDistortionRateQuantizer extends EncoderDistortionRateQuant
         }
         ESVectorUtil.l2Normalize(direction);
         float[] residual = new float[matrix.originalDim()];
-        ESVectorUtil.matrixVectorMultiply(w, residual.length, direction.length, direction, residual);
+        ESVectorUtil.matrixVectorMultiply(latentToOriginal, residual.length, direction.length, direction, residual);
         return residual;
     }
 
@@ -144,19 +143,14 @@ public final class AshDistortionRateQuantizer extends EncoderDistortionRateQuant
         return newDocEncoder(maxBlockSize);
     }
 
-    @Override
-    protected DocDecoder decoder() {
-        return AffineDocDecoder.INSTANCE;
-    }
-
     /** The encoder of this quantizer, the one segment writers use with its projection. */
     public DocEncoder newDocEncoder(int maxBlockSize) {
-        return new AshDocEncoder(matrix, quantizer, w, VectorSimilarityFunction.DOT_PRODUCT, bits, maxBlockSize);
+        return new AshDocEncoder(matrix, quantizer, latentToOriginal, VectorSimilarityFunction.DOT_PRODUCT, bits, maxBlockSize);
     }
 
     @Override
     protected PreparedQuery prepareQuery(float[] query, float[] centroid) {
         // the query is the same for every list, whatever its centroid
-        return new AshQueryEncoder(matrix, bits, queryBits, VectorSimilarityFunction.DOT_PRODUCT, ordinal -> centroid).prepare(query);
+        return new AshQueryEncoder(matrix, queryBits, VectorSimilarityFunction.DOT_PRODUCT, ordinal -> centroid).prepare(query);
     }
 }

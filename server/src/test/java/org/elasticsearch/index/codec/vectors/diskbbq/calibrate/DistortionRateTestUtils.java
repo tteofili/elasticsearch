@@ -225,11 +225,11 @@ public final class DistortionRateTestUtils {
     public static OsqDistortionRateQuantizer osq(
         int dim,
         int bits,
-        float lambda,
+        float intervalLossWeight,
         RotationKind kind,
         OsqDistortionRateQuantizer.Rotation rotation
     ) {
-        return new OsqDistortionRateQuantizer(dim, bits, 4, lambda, kind, rotation);
+        return new OsqDistortionRateQuantizer(dim, bits, 4, intervalLossWeight, kind, rotation);
     }
 
     public static OsqDistortionRateQuantizer.Rotation identity() {

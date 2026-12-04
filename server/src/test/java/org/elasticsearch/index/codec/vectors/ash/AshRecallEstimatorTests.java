@@ -29,7 +29,7 @@ public class AshRecallEstimatorTests extends ESTestCase {
 
     private static final int DIM = 64;
     private static final int K = 10;
-    private static final int[] ETAS = { 1, 3 };
+    private static final int[] OVERSAMPLING_FACTORS = { 1, 3 };
 
     public void testEstimateTracksMeasuredRecall() throws IOException {
         Dataset data = clusteredDataset(100, 30, DIM, 60, 41);
@@ -94,15 +94,15 @@ public class AshRecallEstimatorTests extends ESTestCase {
             double[] estimated = RecallEstimator.estimate(
                 profile,
                 pools,
-                ETAS,
+                OVERSAMPLING_FACTORS,
                 K,
                 quantizer.latentDimension(),
                 RecallEstimator.DEFAULT_DRAWS,
                 11
             );
-            for (int e = 0; e < ETAS.length; e++) {
-                double measured = recall(data.queries(), data.docs(), scores, K, ETAS[e]);
-                assertThat("bits " + bits + " eta " + ETAS[e], estimated[e], closeTo(measured, 0.07));
+            for (int e = 0; e < OVERSAMPLING_FACTORS.length; e++) {
+                double measured = recall(data.queries(), data.docs(), scores, K, OVERSAMPLING_FACTORS[e]);
+                assertThat("bits " + bits + " eta " + OVERSAMPLING_FACTORS[e], estimated[e], closeTo(measured, 0.07));
             }
             assertThat(estimated[1], greaterThanOrEqualTo(estimated[0]));
         }

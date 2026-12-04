@@ -31,7 +31,7 @@ public class RecallEstimatorTests extends ESTestCase {
 
     private static final int DIM = 64;
     private static final int K = 10;
-    private static final int[] ETAS = { 1, 3 };
+    private static final int[] OVERSAMPLING_FACTORS = { 1, 3 };
 
     /** Compressed scores of every document for every query, the way OSQ scores them, with a full-precision query. */
     private static float[][] compressedScores(Dataset data, int bits, OsqDistortionRateQuantizer.Rotation rotation) {
@@ -84,16 +84,16 @@ public class RecallEstimatorTests extends ESTestCase {
             double[] estimated = RecallEstimator.estimate(
                 profile,
                 pools,
-                ETAS,
+                OVERSAMPLING_FACTORS,
                 K,
                 quantizer.latentDimension(),
                 RecallEstimator.DEFAULT_DRAWS,
                 11
             );
             float[][] scores = compressedScores(data, bits, rotation);
-            for (int e = 0; e < ETAS.length; e++) {
-                double measured = recall(data.queries(), data.docs(), scores, K, ETAS[e]);
-                assertThat("bits " + bits + " eta " + ETAS[e], estimated[e], closeTo(measured, 0.07));
+            for (int e = 0; e < OVERSAMPLING_FACTORS.length; e++) {
+                double measured = recall(data.queries(), data.docs(), scores, K, OVERSAMPLING_FACTORS[e]);
+                assertThat("bits " + bits + " eta " + OVERSAMPLING_FACTORS[e], estimated[e], closeTo(measured, 0.07));
             }
             assertThat("reranking more candidates cannot lower recall", estimated[1], greaterThanOrEqualTo(estimated[0]));
             if (previous != null) {
@@ -110,7 +110,7 @@ public class RecallEstimatorTests extends ESTestCase {
         double[] plain = RecallEstimator.estimate(
             profile,
             RecallEstimator.pools(quantizer, data.sample(), data.queryValues(), data.queryOrdinals(), K, 300, null, false),
-            ETAS,
+            OVERSAMPLING_FACTORS,
             K,
             DIM,
             RecallEstimator.DEFAULT_DRAWS,
@@ -119,7 +119,7 @@ public class RecallEstimatorTests extends ESTestCase {
         double[] quantized = RecallEstimator.estimate(
             profile,
             RecallEstimator.pools(quantizer, data.sample(), data.queryValues(), data.queryOrdinals(), K, 300, null, true),
-            ETAS,
+            OVERSAMPLING_FACTORS,
             K,
             DIM,
             RecallEstimator.DEFAULT_DRAWS,
@@ -153,7 +153,7 @@ public class RecallEstimatorTests extends ESTestCase {
         double exhaustive = RecallEstimator.estimate(
             profile,
             RecallEstimator.pools(quantizer, data.sample(), data.queryValues(), data.queryOrdinals(), K, 300, null, false),
-            ETAS,
+            OVERSAMPLING_FACTORS,
             K,
             DIM,
             RecallEstimator.DEFAULT_DRAWS,
@@ -162,7 +162,7 @@ public class RecallEstimatorTests extends ESTestCase {
         double ivf = RecallEstimator.estimate(
             profile,
             RecallEstimator.pools(quantizer, data.sample(), data.queryValues(), data.queryOrdinals(), K, 300, visited, false),
-            ETAS,
+            OVERSAMPLING_FACTORS,
             K,
             DIM,
             RecallEstimator.DEFAULT_DRAWS,

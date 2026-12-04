@@ -11,8 +11,7 @@ package org.elasticsearch.index.codec.vectors.ash;
 
 import org.apache.lucene.index.VectorSimilarityFunction;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.DocEncoder;
-import org.elasticsearch.index.codec.vectors.diskbbq.quantize.DocLanes;
-import org.elasticsearch.index.codec.vectors.diskbbq.quantize.ScoreLanes;
+import org.elasticsearch.index.codec.vectors.diskbbq.quantize.VectorCorrections;
 import org.elasticsearch.simdvec.ESVectorUtil;
 
 /**
@@ -23,37 +22,38 @@ public final class AshDocEncoder implements DocEncoder {
 
     private final AshProjectionMatrix matrix;
     private final int bits;
-    private final float centerOffset;
+    private final float centerLevel;
     private final AsymmetricHashingQuantizer.BlockEncoder encoder;
     private final int maxBlockSize;
     private final boolean euclidean;
     private final float[] vectorCentroidSqDists;
     private final int[] levelsScratch;
-    private final DocLanes decodeScratch = new DocLanes();
+    private final VectorCorrections decodeScratch = new VectorCorrections();
     private float[] centroid;
     private AsymmetricHashingQuantizer.VectorAndNorm precomputed;
 
     /**
      * @param matrix the projection
      * @param quantizer the quantizer whose bits per dimension decide the encoding; it does not need to have made the matrix
-     * @param w the matrix as the encoder wants it, row-major (dimension x latent dimension)
+     * @param latentToOriginal the projection matrix as the encoder wants it, row-major (dimension x latent dimension): it takes a
+     *                         latent vector back to the original space
      */
     AshDocEncoder(
         AshProjectionMatrix matrix,
         AsymmetricHashingQuantizer quantizer,
-        float[] w,
+        float[] latentToOriginal,
         VectorSimilarityFunction similarity,
         int bits,
         int maxBlockSize
     ) {
         this.matrix = matrix;
         this.bits = bits;
-        this.centerOffset = ((1 << bits) - 1) / 2.0f;
+        this.centerLevel = ((1 << bits) - 1) / 2.0f;
         this.maxBlockSize = maxBlockSize;
         this.euclidean = similarity == VectorSimilarityFunction.EUCLIDEAN;
         this.vectorCentroidSqDists = new float[maxBlockSize];
         this.levelsScratch = new int[matrix.nDims()];
-        this.encoder = quantizer.newBlockEncoder(w, matrix.originalDim(), maxBlockSize);
+        this.encoder = quantizer.newBlockEncoder(latentToOriginal, matrix.originalDim(), maxBlockSize);
     }
 
     @Override
@@ -107,18 +107,23 @@ public final class AshDocEncoder implements DocEncoder {
     }
 
     @Override
-    public void read(int i, int[] levels, DocLanes lanes) {
+    public void read(int i, int[] levels, VectorCorrections corrections) {
         float[] code = encoder.code(i);
-        int sum = 0;
+        int levelSum = 0;
         for (int d = 0; d < matrix.nDims(); d++) {
-            levels[d] = Math.round(code[d] + centerOffset);
-            sum += levels[d];
+            levels[d] = Math.round(code[d] + centerLevel);
+            levelSum += levels[d];
         }
-        float scale = encoder.scale(i);
-        lanes.scale = scale;
-        lanes.lower = -scale * centerOffset;
-        lanes.sum = sum;
-        lanes.offset = encoder.offset(i);
+        float step = encoder.scale(i);
+        corrections.step = step;
+        // the codes are centered, so level 0 stands for the lowest of the centered levels
+        corrections.lower = -step * centerLevel;
+        corrections.levelSum = levelSum;
+        // what the dot product needs of the vector is the stored offset, in which the centroid's share of the uncentered query is
+        // taken out; for the Euclidean distance also the squared distance to the centroid and the inner product with it
+        corrections.exactPart = euclidean
+            ? vectorCentroidSqDists[i] - 2 * encoder.offset(i) + 2 * encoder.vecCentroidDot(i)
+            : encoder.offset(i);
     }
 
     @Override
@@ -143,20 +148,10 @@ public final class AshDocEncoder implements DocEncoder {
         read(i, levelsScratch, decodeScratch);
         bits[0] = Float.floatToIntBits(encoder.scale(i));
         bits[1] = Float.floatToIntBits(encoder.offset(i));
-        bits[2] = decodeScratch.sum;
+        bits[2] = decodeScratch.levelSum;
         // the two lanes that only the Euclidean distance uses, which are zero for the others
         bits[3] = Float.floatToIntBits(euclidean ? encoder.vecCentroidDot(i) : 0f);
         bits[4] = Float.floatToIntBits(euclidean ? vectorCentroidSqDists[i] : 0f);
-    }
-
-    @Override
-    public void scoreLanes(int i, ScoreLanes lanes) {
-        read(i, levelsScratch, decodeScratch);
-        lanes.s = encoder.scale(i);
-        lanes.sigma = decodeScratch.sum;
-        lanes.l = 0f;
-        // the squared distance to the centroid and the inner product with it, which the Euclidean distance needs of a vector
-        lanes.o = euclidean ? vectorCentroidSqDists[i] - 2 * encoder.offset(i) + 2 * encoder.vecCentroidDot(i) : encoder.offset(i);
     }
 
     @Override

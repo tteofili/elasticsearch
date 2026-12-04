@@ -14,8 +14,6 @@ import org.elasticsearch.index.codec.vectors.OptimizedScalarQuantizer;
 import org.elasticsearch.index.codec.vectors.diskbbq.Preconditioner;
 import org.elasticsearch.index.codec.vectors.diskbbq.QuantEncoding;
 import org.elasticsearch.index.codec.vectors.diskbbq.next.ESNextDiskBBQVectorsFormat;
-import org.elasticsearch.index.codec.vectors.diskbbq.quantize.AffineDocDecoder;
-import org.elasticsearch.index.codec.vectors.diskbbq.quantize.DocDecoder;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.DocEncoder;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.OsqDocEncoder;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.OsqQueryEncoder;
@@ -26,9 +24,10 @@ import java.util.Random;
 /**
  * OSQ, optimized scalar quantization, as a {@link DistortionRateQuantizer}. The rotation is applied in the index by the
  * preconditioner, or not at all, and the quantizer itself works in the rotated space, so the latent space is the whole
- * space. Its gain is not the residual's norm but the interval OSQ fits to each vector, controlled by lambda: after a
- * rotation that makes the interval symmetric it is, in closed form, {@code C / (lambda + (1 - lambda) C^2)} times the
- * norm, where {@code C} is the cosine between the direction and its code.
+ * space. Its gain is not the residual's norm but the interval OSQ fits to each vector, controlled by the interval loss weight:
+ * after a rotation that makes the interval symmetric it is, in closed form, {@code cosine / (weight + (1 - weight) * cosine^2)}
+ * times the norm, where {@code cosine} is the cosine between the direction and its code and {@code weight} the interval loss
+ * weight.
  */
 public final class OsqDistortionRateQuantizer extends EncoderDistortionRateQuantizer {
 
@@ -44,7 +43,8 @@ public final class OsqDistortionRateQuantizer extends EncoderDistortionRateQuant
     private final int dimension;
     private final int bits;
     private final int queryBits;
-    private final float lambda;
+    // the weight OSQ gives to the part of the error parallel to the vector in the loss it minimizes when it fits the interval (its lambda)
+    private final float intervalLossWeight;
     private final RotationKind kind;
     private final Rotation rotation;
 
@@ -53,11 +53,18 @@ public final class OsqDistortionRateQuantizer extends EncoderDistortionRateQuant
     private final float[] rotatedQuery;
     private final float[] rotatedCentroid;
 
-    public OsqDistortionRateQuantizer(int dimension, int bits, int queryBits, float lambda, RotationKind kind, Rotation rotation) {
+    public OsqDistortionRateQuantizer(
+        int dimension,
+        int bits,
+        int queryBits,
+        float intervalLossWeight,
+        RotationKind kind,
+        Rotation rotation
+    ) {
         this.dimension = dimension;
         this.bits = bits;
         this.queryBits = queryBits;
-        this.lambda = lambda;
+        this.intervalLossWeight = intervalLossWeight;
         this.kind = kind;
         this.rotation = rotation;
         this.queryEncoding = encodingOf(bits, queryBits);
@@ -136,15 +143,10 @@ public final class OsqDistortionRateQuantizer extends EncoderDistortionRateQuant
         return newDocEncoder(maxBlockSize);
     }
 
-    @Override
-    protected DocDecoder decoder() {
-        return AffineDocDecoder.INSTANCE;
-    }
-
     /** The encoder of this quantizer, which rotates what it is given as the quantizer does. */
     public DocEncoder newDocEncoder(int maxBlockSize) {
         return new OsqDocEncoder(
-            new OptimizedScalarQuantizer(VectorSimilarityFunction.DOT_PRODUCT, lambda, ITERATIONS),
+            new OptimizedScalarQuantizer(VectorSimilarityFunction.DOT_PRODUCT, intervalLossWeight, ITERATIONS),
             VectorSimilarityFunction.DOT_PRODUCT,
             dimension,
             bits,

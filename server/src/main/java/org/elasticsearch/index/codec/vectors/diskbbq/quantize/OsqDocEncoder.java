@@ -32,7 +32,6 @@ public final class OsqDocEncoder implements DocEncoder {
     private final OsqVectorQuantizer quantizer;
     private final int dimension;
     private final byte bits;
-    private final float docScale;
     private final QuantEncoding encoding;
     private final byte[] packedScratch;
     private final Rotation rotation;
@@ -41,16 +40,16 @@ public final class OsqDocEncoder implements DocEncoder {
     // the block
     private final int[][] levels;
     private final float[][] residuals;
-    private final float[] scales;
+    private final float[] steps;
     private final float[] uppers;
     private final float[] lowers;
-    private final int[] sums;
-    private final float[] offsets;
+    private final int[] levelSums;
+    private final float[] additionalCorrections;
     private float[] centroid;
     private int size;
 
     /**
-     * @param quantizer the quantizer to quantize with, which decides the lambda and the iterations
+     * @param quantizer the quantizer to quantize with, which decides the interval loss weight and the iterations
      * @param similarity how the vectors are compared
      * @param rotation rotates the vectors and the centroid before they are quantized, or {@code null} when they are in the
      *                 space that OSQ quantizes in already
@@ -66,7 +65,6 @@ public final class OsqDocEncoder implements DocEncoder {
         this.quantizer = new OsqVectorQuantizer(quantizer, similarity, dimension, bits);
         this.dimension = dimension;
         this.bits = (byte) bits;
-        this.docScale = 1f / ((1 << bits) - 1);
         this.encoding = QuantEncoding.fromBits((byte) bits);
         this.packedScratch = new byte[encoding.getDocPackedLength(dimension)];
         this.rotation = rotation;
@@ -74,11 +72,11 @@ public final class OsqDocEncoder implements DocEncoder {
         this.rotatedCentroid = new float[dimension];
         this.levels = new int[maxBlockSize][encoding.discretizedDimensions(dimension)];
         this.residuals = new float[maxBlockSize][dimension];
-        this.scales = new float[maxBlockSize];
+        this.steps = new float[maxBlockSize];
         this.uppers = new float[maxBlockSize];
         this.lowers = new float[maxBlockSize];
-        this.sums = new int[maxBlockSize];
-        this.offsets = new float[maxBlockSize];
+        this.levelSums = new int[maxBlockSize];
+        this.additionalCorrections = new float[maxBlockSize];
     }
 
     /** The encoder of a segment writer: OSQ with the similarity of the field, and no rotation of its own. */
@@ -125,19 +123,19 @@ public final class OsqDocEncoder implements DocEncoder {
     @Override
     public void add(float[] vector) {
         assert size < levels.length : "block is full";
-        float[] v = vector;
+        float[] toQuantize = vector;
         if (rotation != null) {
             rotation.apply(vector, rotated);
-            v = rotated;
+            toQuantize = rotated;
         }
-        OptimizedScalarQuantizer.QuantizationResult result = quantizer.quantize(v, centroid, null, levels[size]);
-        System.arraycopy(v, 0, residuals[size], 0, dimension);
+        OptimizedScalarQuantizer.QuantizationResult result = quantizer.quantize(toQuantize, centroid, null, levels[size]);
+        System.arraycopy(toQuantize, 0, residuals[size], 0, dimension);
         ESVectorUtil.linearCombination(-1f, centroid, 1f, residuals[size]);
         lowers[size] = result.lowerInterval();
         uppers[size] = result.upperInterval();
-        scales[size] = (result.upperInterval() - result.lowerInterval()) / ((1 << bits) - 1);
-        sums[size] = result.quantizedComponentSum();
-        offsets[size] = result.additionalCorrection();
+        steps[size] = (result.upperInterval() - result.lowerInterval()) / ((1 << bits) - 1);
+        levelSums[size] = result.quantizedComponentSum();
+        additionalCorrections[size] = result.additionalCorrection();
         size++;
     }
 
@@ -152,12 +150,12 @@ public final class OsqDocEncoder implements DocEncoder {
     }
 
     @Override
-    public void read(int i, int[] levels, DocLanes lanes) {
+    public void read(int i, int[] levels, VectorCorrections corrections) {
         System.arraycopy(this.levels[i], 0, levels, 0, dimension);
-        lanes.scale = scales[i];
-        lanes.lower = lowers[i];
-        lanes.sum = sums[i];
-        lanes.offset = offsets[i];
+        corrections.step = steps[i];
+        corrections.lower = lowers[i];
+        corrections.levelSum = levelSums[i];
+        corrections.exactPart = additionalCorrections[i];
     }
 
     @Override
@@ -180,16 +178,8 @@ public final class OsqDocEncoder implements DocEncoder {
     public void nativeLanes(int i, int[] bits) {
         bits[0] = Float.floatToIntBits(lowers[i]);
         bits[1] = Float.floatToIntBits(uppers[i]);
-        bits[2] = Float.floatToIntBits(offsets[i]);
-        bits[3] = sums[i];
-    }
-
-    @Override
-    public void scoreLanes(int i, ScoreLanes lanes) {
-        lanes.s = (uppers[i] - lowers[i]) * docScale;
-        lanes.sigma = sums[i];
-        lanes.l = lowers[i];
-        lanes.o = offsets[i];
+        bits[2] = Float.floatToIntBits(additionalCorrections[i]);
+        bits[3] = levelSums[i];
     }
 
     @Override

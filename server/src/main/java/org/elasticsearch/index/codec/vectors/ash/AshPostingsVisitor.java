@@ -69,11 +69,11 @@ public class AshPostingsVisitor<T> implements IVFVectorsReader.PostingVisitor {
      * Result of quantizing a projected query for the integer scoring path.
      *
      * @param queryQuantized quantized query in bit-plane format
-     * @param invQScale inverse of the query quantization scale
-     * @param qOffset the query minimum value (used as offset in correction)
+     * @param queryStep inverse of the query quantization scale
+     * @param queryLower the query minimum value (used as offset in correction)
      * @param constantCorrection precomputed centering correction term
      */
-    private record QuantizedQuery(ScoringQuery queryQuantized, float invQScale, float qOffset, float constantCorrection) {}
+    private record QuantizedQuery(ScoringQuery queryQuantized, float queryStep, float queryLower, float constantCorrection) {}
 
     /**
      * Quantizes a projected query vector for the integer scoring path.
@@ -90,8 +90,8 @@ public class AshPostingsVisitor<T> implements IVFVectorsReader.PostingVisitor {
 
         int[] rounded = new int[nDims];
         AshQueryEncoder.Grid grid = AshQueryEncoder.quantizeToLevels(queryTransformed, nDims, queryBitsPerDim, rounded);
-        float qMin = grid.min();
-        float invQScale = grid.inverse();
+        float queryLower = grid.lower();
+        float queryStep = grid.step();
         int unsignedSum = 0;
         for (int j = 0; j < nDims; j++) {
             unsignedSum += rounded[j];
@@ -117,8 +117,8 @@ public class AshPostingsVisitor<T> implements IVFVectorsReader.PostingVisitor {
         }
 
         float centerOffset = ((1 << bitsPerDim) - 1) / 2.0f;
-        float constantCorrection = centerOffset * (unsignedSum * invQScale + qMin * nDims);
-        return new QuantizedQuery(new ScoringQuery(queryQuantized), invQScale, qMin, constantCorrection);
+        float constantCorrection = centerOffset * (unsignedSum * queryStep + queryLower * nDims);
+        return new QuantizedQuery(new ScoringQuery(queryQuantized), queryStep, queryLower, constantCorrection);
     }
 
     /**
@@ -359,15 +359,15 @@ public class AshPostingsVisitor<T> implements IVFVectorsReader.PostingVisitor {
         // Correction applier: captures quantization params for integer path,
         // or uses the simple float formula. Reads from the SoA correction buffer using per-block base offsets.
         if (quantizedQuery != null) {
-            float invQScale = quantizedQuery.invQScale();
-            float qOffset = quantizedQuery.qOffset();
+            float queryStep = quantizedQuery.queryStep();
+            float queryLower = quantizedQuery.queryLower();
             float constantCorrection = quantizedQuery.constantCorrection();
             this.correctionApplier = (rawScore, corr, j) -> {
                 int jOff = j * Float.BYTES;
                 float scale = Float.intBitsToFloat((int) BitUtil.VH_BE_INT.get(corr, corrScaleBase + jOff));
                 float offset = Float.intBitsToFloat((int) BitUtil.VH_BE_INT.get(corr, corrOffsetBase + jOff));
                 float docSum = (int) BitUtil.VH_BE_INT.get(corr, corrDocSumBase + jOff);
-                float floatDot = Math.fma(invQScale, rawScore, Math.fma(qOffset, docSum, -constantCorrection));
+                float floatDot = Math.fma(queryStep, rawScore, Math.fma(queryLower, docSum, -constantCorrection));
                 return Math.fma(floatDot, scale, currentQueryDotCentroid + offset);
             };
         } else {

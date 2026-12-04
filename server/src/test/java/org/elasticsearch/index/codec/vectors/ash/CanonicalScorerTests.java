@@ -19,10 +19,11 @@ import org.elasticsearch.index.codec.vectors.OptimizedScalarQuantizer;
 import org.elasticsearch.index.codec.vectors.diskbbq.QuantEncoding;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.CanonicalScorer;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.DocEncoder;
-import org.elasticsearch.index.codec.vectors.diskbbq.quantize.DocLanes;
+import org.elasticsearch.index.codec.vectors.diskbbq.quantize.ListQuery;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.OsqDocEncoder;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.OsqQueryEncoder;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.PreparedQuery;
+import org.elasticsearch.index.codec.vectors.diskbbq.quantize.VectorCorrections;
 import org.elasticsearch.simdvec.ES940OSQVectorsScorer;
 import org.elasticsearch.simdvec.ESVectorUtil;
 import org.elasticsearch.test.ESTestCase;
@@ -39,7 +40,7 @@ import static org.elasticsearch.index.codec.vectors.OptimizedScalarQuantizer.DEF
  * <p>
  * The OSQ expectation is the real {@link ES940OSQVectorsScorer#applyCorrectionsIndividually}. The ASH expectation is a
  * verbatim copy of the lambdas in {@code AshPostingsVisitor}, which cannot be called in isolation; keep it in sync if those
- * change (as {@link CanonicalScoreFormTests} does, which checks the form itself).
+ * change.
  */
 public class CanonicalScorerTests extends ESTestCase {
 
@@ -100,8 +101,7 @@ public class CanonicalScorerTests extends ESTestCase {
                 encoder.add(doc.clone());
             }
             encoder.encode();
-            PreparedQuery prepared = new OsqQueryEncoder(similarity, encoding, DIM, ordinal -> centroid).prepare(query.clone());
-            prepared.forList(0);
+            ListQuery prepared = new OsqQueryEncoder(similarity, encoding, DIM, ordinal -> centroid).prepare(query.clone()).forList(0);
 
             out.writeBytes(new byte[1024], 1024);
             out.close();
@@ -117,7 +117,7 @@ public class CanonicalScorerTests extends ESTestCase {
                 );
                 int[] docLevels = new int[encoder.codeLength()];
                 int[] nativeLanes = new int[encoder.nativeLaneCount()];
-                var decodeLanes = new DocLanes();
+                var decodeLanes = new VectorCorrections();
                 for (int i = 0; i < N_DOCS; i++) {
                     encoder.read(i, docLevels, decodeLanes);
                     encoder.nativeLanes(i, nativeLanes);
@@ -198,7 +198,7 @@ public class CanonicalScorerTests extends ESTestCase {
         for (int level : rounded) {
             unsignedSum += level;
         }
-        float constantCorrection = integerQuery ? center * (unsignedSum * grid.inverse() + grid.min() * nDims) : 0f;
+        float constantCorrection = integerQuery ? center * (unsignedSum * grid.step() + grid.lower() * nDims) : 0f;
 
         float[] w = ESVectorUtil.transposeMatrix(matrix.wT(), nDims, DIM);
         try (DocEncoder generic = new AshDocEncoder(matrix, quantizer, w, similarity, bits, N_DOCS)) {
@@ -212,8 +212,7 @@ public class CanonicalScorerTests extends ESTestCase {
             }
             generic.encode();
             production.encode(precomputed);
-            PreparedQuery prepared = new AshQueryEncoder(matrix, bits, queryBits, similarity, ordinal -> centroid).prepare(query);
-            prepared.forList(0);
+            ListQuery prepared = new AshQueryEncoder(matrix, queryBits, similarity, ordinal -> centroid).prepare(query).forList(0);
 
             for (int j = 0; j < N_DOCS; j++) {
                 float[] code = production.code(j);
@@ -237,7 +236,7 @@ public class CanonicalScorerTests extends ESTestCase {
                 // expectation: verbatim AshPostingsVisitor correctionApplier + similarityConverter
                 float dot;
                 if (integerQuery) {
-                    float floatDot = Math.fma(grid.inverse(), raw, Math.fma(grid.min(), docSum, -constantCorrection));
+                    float floatDot = Math.fma(grid.step(), raw, Math.fma(grid.lower(), docSum, -constantCorrection));
                     dot = Math.fma(floatDot, scale, queryDotCentroid + offset);
                 } else {
                     dot = Math.fma(raw, scale, queryDotCentroid + offset);

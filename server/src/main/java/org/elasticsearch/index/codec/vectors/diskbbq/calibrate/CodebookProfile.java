@@ -13,26 +13,26 @@ import java.io.IOException;
 import java.util.Random;
 
 /**
- * How a quantizer reconstructs directions, as a sample of pairs {@code (A, B)}: {@code A} is the component of the
- * reconstruction along the quantized direction and {@code B} the norm of the rest, per unit of gain. On uniformly
- * random directions this is the codebook's constant of the distortion-rate law (Algorithm 1 of the paper, generalized
- * from the cosine {@code C} to any gain: for a stored norm {@code A = C} and {@code B = sqrt(1 - C^2)}).
+ * How a quantizer reconstructs directions, as a sample of pairs: the component of the reconstruction along the quantized
+ * direction, and the norm of the rest, per unit of gain. On uniformly random directions this is the codebook's constant of the
+ * distortion-rate law (Algorithm 1 of the paper, generalized from the cosine to any gain: for a stored norm the component
+ * along the direction is the cosine and the norm of the rest is the square root of one minus the squared cosine).
  *
- * @param a the sampled {@code A}s
- * @param b the sampled {@code B}s
+ * @param alongDirection the sampled components of the reconstruction along the quantized direction
+ * @param orthogonalNorm the sampled norms of the part of the reconstruction orthogonal to it
  * @param meanCosine mean cosine between a direction and its code
  */
-public record CodebookProfile(float[] a, float[] b, double meanCosine) {
+public record CodebookProfile(float[] alongDirection, float[] orthogonalNorm, double meanCosine) {
 
     public static final int DEFAULT_SAMPLES = 3000;
 
-    /** The codebook's constant {@code c = 2 (1 - E[C])}: the expected squared angular error on a random direction. */
+    /** The codebook's constant, twice one minus the mean cosine: the expected squared angular error on a random direction. */
     public double angularError() {
         return 2 * (1 - meanCosine);
     }
 
     public int size() {
-        return a.length;
+        return alongDirection.length;
     }
 
     /** Characterizes the codebook on uniformly random directions, with no corpus. */
@@ -59,27 +59,27 @@ public record CodebookProfile(float[] a, float[] b, double meanCosine) {
 
     static CodebookProfile of(DistortionRateQuantizer.Reconstruction[] reconstructions) {
         int n = 0;
-        for (DistortionRateQuantizer.Reconstruction r : reconstructions) {
-            if (r.isEmpty() == false) {
+        for (DistortionRateQuantizer.Reconstruction reconstruction : reconstructions) {
+            if (reconstruction.isEmpty() == false) {
                 n++;
             }
         }
         if (n == 0) {
             throw new IllegalArgumentException("no residual with a direction to characterize the codebook on");
         }
-        float[] a = new float[n];
-        float[] b = new float[n];
-        double sum = 0;
-        int j = 0;
-        for (DistortionRateQuantizer.Reconstruction r : reconstructions) {
-            if (r.isEmpty()) {
+        float[] alongDirection = new float[n];
+        float[] orthogonalNorm = new float[n];
+        double cosineSum = 0;
+        int kept = 0;
+        for (DistortionRateQuantizer.Reconstruction reconstruction : reconstructions) {
+            if (reconstruction.isEmpty()) {
                 continue;
             }
-            a[j] = (float) r.a();
-            b[j] = (float) r.b();
-            sum += r.cosine();
-            j++;
+            alongDirection[kept] = (float) reconstruction.alongDirection();
+            orthogonalNorm[kept] = (float) reconstruction.orthogonalNorm();
+            cosineSum += reconstruction.cosine();
+            kept++;
         }
-        return new CodebookProfile(a, b, sum / n);
+        return new CodebookProfile(alongDirection, orthogonalNorm, cosineSum / n);
     }
 }

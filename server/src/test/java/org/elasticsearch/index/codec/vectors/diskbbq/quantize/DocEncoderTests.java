@@ -23,7 +23,7 @@ import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.lessThan;
 
 /**
- * What any {@link DocEncoder} and {@link DocDecoder} have to satisfy, which is all that the code that is written for every
+ * What any {@link DocEncoder} and the decoding {@code lower + step * level} have to satisfy, which is all that the code that is written for every
  * scheme (laying out blocks, characterizing a quantizer) relies on. Each scheme is run through the same checks, by the
  * interface alone.
  */
@@ -75,7 +75,7 @@ public class DocEncoderTests extends ESTestCase {
                 fill(encoder, vectors(1)[0], vectors);
                 assertThat(scheme.name(), encoder.size(), equalTo(BLOCK));
                 int[] levels = new int[encoder.latentDimension()];
-                DocLanes lanes = new DocLanes();
+                VectorCorrections lanes = new VectorCorrections();
                 for (int i = 0; i < BLOCK; i++) {
                     encoder.read(i, levels, lanes);
                     int sum = 0;
@@ -84,28 +84,29 @@ public class DocEncoderTests extends ESTestCase {
                         assertThat(scheme.name(), level, lessThan(1 << scheme.bits()));
                         sum += level;
                     }
-                    assertThat(scheme.name(), lanes.sum, equalTo(sum));
-                    assertThat(scheme.name(), lanes.scale, greaterThan(0f));
+                    assertThat(scheme.name(), lanes.levelSum, equalTo(sum));
+                    assertThat(scheme.name(), lanes.step, greaterThan(0f));
                 }
             }
         }
     }
 
     public void testDecodingGivesBackTheDirectionOfTheVector() throws IOException {
-        DocDecoder decoder = AffineDocDecoder.INSTANCE;
         for (Scheme scheme : schemes()) {
             try (DocEncoder encoder = scheme.encoders().apply(BLOCK)) {
                 fill(encoder, vectors(1)[0], vectors(BLOCK));
                 int latent = encoder.latentDimension();
                 int[] levels = new int[latent];
-                DocLanes lanes = new DocLanes();
+                VectorCorrections lanes = new VectorCorrections();
                 float[] direction = new float[latent];
                 float[] reconstruction = new float[latent];
                 double sumOfCosines = 0;
                 for (int i = 0; i < BLOCK; i++) {
                     encoder.read(i, levels, lanes);
                     encoder.latent(i, direction);
-                    decoder.decode(levels, lanes, reconstruction);
+                    for (int d = 0; d < latent; d++) {
+                        reconstruction[d] = lanes.lower + lanes.step * levels[d];
+                    }
                     double cosine = ESVectorUtil.dotProduct(direction, reconstruction) / Math.sqrt(
                         (double) ESVectorUtil.dotProduct(direction, direction) * ESVectorUtil.dotProduct(reconstruction, reconstruction)
                     );
@@ -124,17 +125,17 @@ public class DocEncoderTests extends ESTestCase {
             try (DocEncoder encoder = scheme.encoders().apply(BLOCK)) {
                 int[] first = new int[encoder.codeLength()];
                 int[] again = new int[encoder.codeLength()];
-                DocLanes lanes = new DocLanes();
+                VectorCorrections lanes = new VectorCorrections();
                 fill(encoder, centroid, vectors);
                 encoder.read(BLOCK - 1, first, lanes);
-                float scale = lanes.scale;
+                float scale = lanes.step;
                 fill(encoder, vectors(1)[0], vectors(BLOCK));
                 // a block of other vectors, and then the first block again
                 fill(encoder, centroid, vectors);
                 assertThat(scheme.name(), encoder.size(), equalTo(BLOCK));
                 encoder.read(BLOCK - 1, again, lanes);
                 assertArrayEquals(scheme.name(), first, again);
-                assertEquals(scheme.name(), scale, lanes.scale, 1e-5f * Math.max(1f, scale));
+                assertEquals(scheme.name(), scale, lanes.step, 1e-5f * Math.max(1f, scale));
             }
         }
     }

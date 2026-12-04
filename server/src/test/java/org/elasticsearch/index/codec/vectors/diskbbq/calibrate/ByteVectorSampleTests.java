@@ -84,9 +84,9 @@ public class ByteVectorSampleTests extends ESTestCase {
             RecallEstimator.Pool a = actual.get(q);
             assertThat(a.size(), equalTo(e.size()));
             assertArrayEquals(e.centroidScore(), a.centroidScore(), POOL_TOLERANCE);
-            assertArrayEquals(e.gain(), a.gain(), POOL_TOLERANCE);
-            assertArrayEquals(e.alpha(), a.alpha(), POOL_TOLERANCE);
-            assertArrayEquals(e.r(), a.r(), POOL_TOLERANCE);
+            assertArrayEquals(e.residualNorm(), a.residualNorm(), POOL_TOLERANCE);
+            assertArrayEquals(e.queryAlongDirection(), a.queryAlongDirection(), POOL_TOLERANCE);
+            assertArrayEquals(e.queryOrthogonalNorm(), a.queryOrthogonalNorm(), POOL_TOLERANCE);
             assertArrayEquals(e.isTrue(), a.isTrue());
             if (quantizedQuery) {
                 assertArrayEquals(e.queryError(), a.queryError(), POOL_TOLERANCE);

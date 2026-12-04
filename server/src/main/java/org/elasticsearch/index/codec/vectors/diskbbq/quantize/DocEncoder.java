@@ -11,7 +11,7 @@ package org.elasticsearch.index.codec.vectors.diskbbq.quantize;
 
 /**
  * Quantizes the vectors of a posting list, a block at a time, whatever the scheme: from vectors that share a centroid to
- * a level for each coordinate of the latent space and the {@link DocLanes} that go with them.
+ * a level for each coordinate of the latent space and the {@link VectorCorrections} that go with them.
  * <p>
  * It is the seam between the schemes (OSQ, ASH, and the ones to come) and what is common to them: laying the codes out,
  * writing them, and characterizing the quantizer, because everything the quantizer does to a vector is in what it
@@ -57,9 +57,9 @@ public interface DocEncoder extends AutoCloseable {
      *
      * @param levels receives the {@link #codeLength()} symbols of the code; for a scheme that quantizes coordinates, the
      *               level in {@code [0, 2^bits)} of each of the {@link #latentDimension()} coordinates
-     * @param lanes receives the corrections
+     * @param corrections receives what scoring needs of the vector besides its code
      */
-    void read(int i, int[] levels, DocLanes lanes);
+    void read(int i, int[] levels, VectorCorrections corrections);
 
     /** The number of bytes of the packed code of a vector. */
     int packedLength();
@@ -75,18 +75,12 @@ public interface DocEncoder extends AutoCloseable {
 
     /**
      * Writes the corrections of the {@code i}-th vector, as the scheme stores them and in the order it stores them: the
-     * bits of a float for a float lane, the value of an int lane. Not {@link DocLanes}, which is the same for every
+     * bits of a float for a float lane, the value of an int lane. Not {@link VectorCorrections}, which is the same for every
      * scheme but not lossless: a writer that has to reproduce what is on disk needs these.
      *
      * @param bits receives {@link #nativeLaneCount()} lanes
      */
     void nativeLanes(int i, int[] bits);
-
-    /**
-     * Writes the corrections of the {@code i}-th vector in the form that every scheme scores them in, see
-     * {@link CanonicalScorer}: what scoring needs of the similarity of the field included.
-     */
-    void scoreLanes(int i, ScoreLanes lanes);
 
     /**
      * Writes into {@code latent} the vector that the {@code i}-th one was quantized from, in the latent space and without its

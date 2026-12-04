@@ -22,7 +22,7 @@ import java.io.IOException;
  * random directions; the relative difference is the {@link Report#gap() gap}.
  * <p>
  * {@link #WEAK_ROTATION_THRESHOLD} was calibrated on 17 embedding, image and pixel datasets (208 to 2048 dimensions), for
- * OSQ with lambda 0.1 at 1 and 2 bits under no rotation, blocks of 8, 32 and 128 coordinates, and a dense random
+ * OSQ with an interval loss weight of 0.1 at 1 and 2 bits under no rotation, blocks of 8, 32 and 128 coordinates, and a dense random
  * rotation, against the excess recall error of the estimator over its own error under the dense rotation of the same
  * dataset. At or below the threshold no case in 96 had an excess above 3 points of recall (the largest, 2.5, is within the
  * measurement noise); above it the excess grows from a few points to tens of points. At the threshold no failure was

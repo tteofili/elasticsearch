@@ -302,17 +302,18 @@ public class DiskBBQGoldenDigestTests extends ESTestCase {
         for (Scenario scenario : scenarios()) {
             for (VectorSimilarityFunction sim : scenario.sims()) {
                 // Cold (interpreted or C1) and C2-compiled code can sum floats in a different order, so builds made while
-                // the code is still warming up may differ. Build until two consecutive builds agree.
+                // the code is still warming up may differ. Build until four consecutive builds agree: two can agree while the
+                // code is still cold (the base commit does it too for ash-b1 with the dot product), which is why a single
+                // agreement is not enough.
                 String previous = digest(scenario, sim, null);
                 String current = null;
-                for (int i = 0; i < 10; i++) {
+                int agreeing = 0;
+                for (int i = 0; i < 40 && agreeing < 3; i++) {
                     current = digest(scenario, sim, null);
-                    if (current.equals(previous)) {
-                        break;
-                    }
+                    agreeing = current.equals(previous) ? agreeing + 1 : 0;
                     previous = current;
                 }
-                assertEquals("digest did not converge for " + scenario.name() + " " + sim, previous, current);
+                assertEquals("digest did not converge for " + scenario.name() + " " + sim, 3, agreeing);
                 if (dump != null) {
                     // The dump has to be of the build whose digest is logged. Code that is still warming up can make a
                     // build differ even after two consecutive ones agreed, so repeat until the dumped build agrees too.

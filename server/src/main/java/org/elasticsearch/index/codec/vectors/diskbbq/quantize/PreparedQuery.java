@@ -17,28 +17,6 @@ import java.io.IOException;
  */
 public interface PreparedQuery {
 
-    /** Makes the query ready for the posting list of the centroid with this ordinal, as the visitor of a list does. */
-    void forList(int centroidOrdinal) throws IOException;
-
-    /** The scalars that the current list needs of the query, see {@link CanonicalScorer}. */
-    QueryScalars scalars() throws IOException;
-
-    /**
-     * The raw dot product of the code of a vector, given by its levels, and the query's code, which is what the scheme's
-     * kernel computes with the packed bytes, for the current list.
-     */
-    float rawDot(int[] levels) throws IOException;
-
-    /**
-     * Writes into {@code latent} the query as it should be scored against the current list, exactly, in the space the scorer
-     * works in.
-     */
-    void exactLatent(float[] latent) throws IOException;
-
-    /**
-     * Writes into {@code latent} what the scorer ends up using in place of {@link #exactLatent}, the quantized query
-     * brought back to the same scale and space. The distance between the two is the error that quantizing the query adds
-     * to a score.
-     */
-    void servedLatent(float[] latent) throws IOException;
+    /** The query as the posting list of the centroid with this ordinal sees it, as the visitor of a list does. */
+    ListQuery forList(int centroidOrdinal) throws IOException;
 }

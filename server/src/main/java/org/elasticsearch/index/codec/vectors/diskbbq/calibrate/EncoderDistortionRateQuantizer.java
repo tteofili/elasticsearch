@@ -9,17 +9,17 @@
 
 package org.elasticsearch.index.codec.vectors.diskbbq.calibrate;
 
-import org.elasticsearch.index.codec.vectors.diskbbq.quantize.DocDecoder;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.DocEncoder;
-import org.elasticsearch.index.codec.vectors.diskbbq.quantize.DocLanes;
+import org.elasticsearch.index.codec.vectors.diskbbq.quantize.ListQuery;
 import org.elasticsearch.index.codec.vectors.diskbbq.quantize.PreparedQuery;
+import org.elasticsearch.index.codec.vectors.diskbbq.quantize.VectorCorrections;
 import org.elasticsearch.simdvec.ESVectorUtil;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 
 /**
- * A {@link DistortionRateQuantizer} whose reconstruction is what its {@link DocEncoder} and {@link DocDecoder} make of
+ * A {@link DistortionRateQuantizer} whose reconstruction is what its {@link DocEncoder} and the decoding {@code lower + step * level} make of
  * residuals, so that what is characterized is what a segment writer writes and what a scorer reads, for any scheme that has
  * an encoder and a decoder, and cannot drift from them.
  */
@@ -29,8 +29,6 @@ public abstract class EncoderDistortionRateQuantizer implements DistortionRateQu
 
     /** A new encoder, which this class closes, for blocks of at most {@code maxBlockSize} vectors. */
     protected abstract DocEncoder newEncoder(int maxBlockSize);
-
-    protected abstract DocDecoder decoder();
 
     /**
      * Prepares {@code query} for scoring the posting list of {@code centroid}, with the query encoder that serves queries
@@ -55,9 +53,9 @@ public abstract class EncoderDistortionRateQuantizer implements DistortionRateQu
         }
         try {
             PreparedQuery prepared = prepareQuery(query, centroid);
-            prepared.forList(0);
-            prepared.exactLatent(exactQuery);
-            prepared.servedLatent(servedQuery);
+            ListQuery list = prepared.forList(0);
+            list.exactLatent(exactQuery);
+            list.servedLatent(servedQuery);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -71,12 +69,11 @@ public abstract class EncoderDistortionRateQuantizer implements DistortionRateQu
         int nDims = latentDimension();
         Reconstruction[] out = new Reconstruction[n];
         float[] noCentroid = new float[dimension()];
-        DocDecoder decoder = decoder();
         try (DocEncoder encoder = newEncoder(BLOCK)) {
             int[] indices = new int[BLOCK];
             double[] gains = new double[BLOCK];
             int[] levels = new int[encoder.codeLength()];
-            DocLanes lanes = new DocLanes();
+            VectorCorrections lanes = new VectorCorrections();
             float[] direction = new float[nDims];
             float[] reconstruction = new float[nDims];
             for (int start = 0; start < n; start += BLOCK) {
@@ -100,13 +97,15 @@ public abstract class EncoderDistortionRateQuantizer implements DistortionRateQu
                 encoder.encode();
                 for (int j = 0; j < count; j++) {
                     encoder.read(j, levels, lanes);
-                    decoder.decode(levels, lanes, reconstruction);
+                    for (int d = 0; d < nDims; d++) {
+                        reconstruction[d] = lanes.lower + lanes.step * levels[d];
+                    }
                     encoder.latent(j, direction);
                     double directionNorm = Math.sqrt(ESVectorUtil.dotProduct(direction, direction));
                     double gain = gains[j];
-                    double a = ESVectorUtil.dotProduct(direction, reconstruction) / (directionNorm * gain);
-                    double normSq = ESVectorUtil.dotProduct(reconstruction, reconstruction) / (gain * gain);
-                    out[indices[j]] = new Reconstruction(a, normSq);
+                    double alongDirection = ESVectorUtil.dotProduct(direction, reconstruction) / (directionNorm * gain);
+                    double squaredNorm = ESVectorUtil.dotProduct(reconstruction, reconstruction) / (gain * gain);
+                    out[indices[j]] = new Reconstruction(alongDirection, squaredNorm);
                 }
             }
         }

@@ -85,26 +85,27 @@ public interface DistortionRateQuantizer {
     double queryError(float[] query, float[] centroid);
 
     /**
-     * What the scorer reconstructs for one residual, per unit of the residual's gain, relative to the unit latent
-     * direction {@code u} of the residual: {@code a = <u, reconstruction> / gain} and
-     * {@code normSq = |reconstruction|^2 / gain^2}. For a stored-norm gain, {@code a} is the cosine between the direction
-     * and its code; a quantizer with another gain, such as OSQ's interval fit, reports its own.
+     * What the scorer reconstructs for one residual, per unit of the residual's norm, relative to the unit latent direction of
+     * the residual: {@code alongDirection} is the inner product of that direction with the reconstruction divided by the
+     * residual's norm, and {@code squaredNorm} the squared norm of the reconstruction divided by the squared norm of the
+     * residual. For a stored-norm gain, {@code alongDirection} is the cosine between the direction and its code; a quantizer
+     * with another gain, such as OSQ's interval fit, reports its own.
      */
-    record Reconstruction(double a, double normSq) {
+    record Reconstruction(double alongDirection, double squaredNorm) {
         public static final Reconstruction EMPTY = new Reconstruction(0, 0);
 
         public boolean isEmpty() {
-            return normSq == 0;
+            return squaredNorm == 0;
         }
 
-        /** The part of the reconstruction orthogonal to the direction, which is what makes scores noisy. */
-        public double b() {
-            return Math.sqrt(Math.max(0, normSq - a * a));
+        /** The norm of the part of the reconstruction orthogonal to the direction, which is what makes scores noisy. */
+        public double orthogonalNorm() {
+            return Math.sqrt(Math.max(0, squaredNorm - alongDirection * alongDirection));
         }
 
         /** The cosine between the direction and the reconstruction, whatever the gain. */
         public double cosine() {
-            return a / Math.sqrt(normSq);
+            return alongDirection / Math.sqrt(squaredNorm);
         }
     }
 }

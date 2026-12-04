@@ -16,6 +16,7 @@ import org.elasticsearch.simdvec.ESVectorUtil;
 import org.elasticsearch.simdvec.ScoringQuery;
 
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -70,10 +71,6 @@ public final class OsqQueryEncoder implements QueryEncoder {
         private int nextCentroidOrdinal = -1;
         private byte[] evictedQuantizedQuery = null;
         private QueryQuantizerResult result = null;
-        // what scoring and characterization read of the current list, quantized once for it
-        private int scoredCentroidOrdinal = -2;
-        private OptimizedScalarQuantizer.QuantizationResult scoredCorrections;
-        private int[] scoredLevels;
 
         private Prepared(float[] target) {
             this.target = target;
@@ -138,65 +135,75 @@ public final class OsqQueryEncoder implements QueryEncoder {
         }
 
         @Override
-        public void forList(int centroidOrdinal) throws IOException {
-            reset(centroidOrdinal);
-            quantizeQueryIfNecessary();
-        }
-
-        @Override
-        public void exactLatent(float[] latent) throws IOException {
-            float[] centroid = centroids.read(currentCentroidOrdinal);
+        public ListQuery forList(int centroidOrdinal) throws IOException {
+            float[] centroid = centroids.read(centroidOrdinal);
+            OptimizedScalarQuantizer.QuantizationResult corrections = quantize(centroidOrdinal);
+            float[] residual = new float[dimension];
             for (int d = 0; d < dimension; d++) {
-                latent[d] = target[d] - centroid[d];
+                residual[d] = target[d] - centroid[d];
             }
+            return new OsqListQuery(
+                corrections,
+                Arrays.copyOf(quantizationScratch, dimension),
+                residual,
+                ESVectorUtil.dotProduct(centroid, centroid)
+            );
         }
+    }
 
-        /** Quantizes the query for the current list, unless that is already done, and keeps what it made. */
-        private OptimizedScalarQuantizer.QuantizationResult scored() throws IOException {
-            if (scoredCentroidOrdinal != currentCentroidOrdinal) {
-                scoredCorrections = quantize(currentCentroidOrdinal);
-                if (scoredLevels == null) {
-                    scoredLevels = new int[dimension];
-                }
-                System.arraycopy(quantizationScratch, 0, scoredLevels, 0, dimension);
-                scoredCentroidOrdinal = currentCentroidOrdinal;
-            }
-            return scoredCorrections;
+    /** The query quantized against the centroid of one list: its levels, and the lower and upper end of its grid. */
+    private final class OsqListQuery implements ListQuery {
+        private final OptimizedScalarQuantizer.QuantizationResult corrections;
+        private final int[] levels;
+        private final float[] residual;
+        private final float centroidSquaredNorm;
+        private final float step;
+
+        private OsqListQuery(
+            OptimizedScalarQuantizer.QuantizationResult corrections,
+            int[] levels,
+            float[] residual,
+            float centroidSquaredNorm
+        ) {
+            this.corrections = corrections;
+            this.levels = levels;
+            this.residual = residual;
+            this.centroidSquaredNorm = centroidSquaredNorm;
+            this.step = (corrections.upperInterval() - corrections.lowerInterval()) * (1f / ((1 << quantEncoding.queryBits()) - 1));
         }
 
         @Override
-        public QueryScalars scalars() throws IOException {
-            float[] centroid = centroids.read(currentCentroidOrdinal);
-            OptimizedScalarQuantizer.QuantizationResult qr = scored();
-            float queryScale = 1f / ((1 << quantEncoding.queryBits()) - 1);
-            float ay = qr.lowerInterval();
-            float ly = (qr.upperInterval() - ay) * queryScale;
-            float y1 = qr.quantizedComponentSum();
-            // for the Euclidean distance the estimate is a squared distance, addQ + addDoc - 2 * dot, so the factor -2 goes to
-            // the query scalars and what is stored for a vector stays independent of the query
-            float sign = similarity == VectorSimilarityFunction.EUCLIDEAN ? -2f : 1f;
-            float omega = similarity == VectorSimilarityFunction.EUCLIDEAN
-                ? qr.additionalCorrection()
-                : qr.additionalCorrection() - ESVectorUtil.dotProduct(centroid, centroid);
-            return new QueryScalars(sign * ly, sign * ay, 0f, sign * (ay * dimension + ly * y1), omega);
+        public QueryTerms terms() {
+            // the decoded query is lower + step * level, so its sum is lower * dimension + step * the sum of its levels
+            float decodedSum = corrections.lowerInterval() * dimension + step * corrections.quantizedComponentSum();
+            boolean euclidean = similarity == VectorSimilarityFunction.EUCLIDEAN;
+            // what is exact of the query and the centroid; the dot product also has the centroid's squared norm, once, which is
+            // the vector's share in its exact term for the other similarity
+            float exactPart = euclidean ? corrections.additionalCorrection() : corrections.additionalCorrection() - centroidSquaredNorm;
+            return new QueryTerms(exactPart, decodedSum, euclidean ? -2f : 1f);
         }
 
         @Override
-        public float rawDot(int[] levels) throws IOException {
-            scored();
-            long raw = 0;
+        public float dotWithLevels(int[] vectorLevels) {
+            // <lower + step * query levels, vector levels> = step * <query levels, vector levels> + lower * their sum
+            long dot = 0;
+            long levelSum = 0;
             for (int d = 0; d < dimension; d++) {
-                raw += (long) levels[d] * scoredLevels[d];
+                dot += (long) vectorLevels[d] * levels[d];
+                levelSum += vectorLevels[d];
             }
-            return raw;
+            return step * dot + corrections.lowerInterval() * levelSum;
         }
 
         @Override
-        public void servedLatent(float[] latent) throws IOException {
-            OptimizedScalarQuantizer.QuantizationResult corrections = scored();
-            float step = (corrections.upperInterval() - corrections.lowerInterval()) / ((1 << quantEncoding.queryBits()) - 1);
+        public void exactLatent(float[] latent) {
+            System.arraycopy(residual, 0, latent, 0, dimension);
+        }
+
+        @Override
+        public void servedLatent(float[] latent) {
             for (int d = 0; d < dimension; d++) {
-                latent[d] = corrections.lowerInterval() + step * scoredLevels[d];
+                latent[d] = corrections.lowerInterval() + step * levels[d];
             }
         }
     }

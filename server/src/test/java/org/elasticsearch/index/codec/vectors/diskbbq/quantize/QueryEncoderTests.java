@@ -36,7 +36,7 @@ public class QueryEncoderTests extends ESTestCase {
         return v;
     }
 
-    private static double distance(PreparedQuery prepared, int latentDimension) throws IOException {
+    private static double distance(ListQuery prepared, int latentDimension) throws IOException {
         float[] exact = new float[latentDimension];
         float[] served = new float[latentDimension];
         prepared.exactLatent(exact);
@@ -61,8 +61,7 @@ public class QueryEncoderTests extends ESTestCase {
             DIM,
             ordinal -> centroid
         );
-        PreparedQuery prepared = encoder.prepare(query);
-        prepared.forList(3);
+        ListQuery prepared = encoder.prepare(query).forList(3);
         float[] exact = new float[DIM];
         prepared.exactLatent(exact);
         for (int d = 0; d < DIM; d++) {
@@ -78,10 +77,9 @@ public class QueryEncoderTests extends ESTestCase {
             QuantEncoding.ONE_BIT_1BIT_QUERY,
             QuantEncoding.ONE_BIT_4BIT_QUERY,
             QuantEncoding.SEVEN_BIT_SYMMETRIC }) {
-            PreparedQuery prepared = new OsqQueryEncoder(VectorSimilarityFunction.DOT_PRODUCT, encoding, DIM, ordinal -> centroid).prepare(
+            ListQuery prepared = new OsqQueryEncoder(VectorSimilarityFunction.DOT_PRODUCT, encoding, DIM, ordinal -> centroid).prepare(
                 query
-            );
-            prepared.forList(0);
+            ).forList(0);
             double error = distance(prepared, DIM);
             assertThat(encoding.toString(), error, lessThan(previous));
             previous = error;
@@ -130,17 +128,21 @@ public class QueryEncoderTests extends ESTestCase {
             }
         ).prepare(randomVector(1));
         for (int list = 0; list < 16; list++) {
-            prepared.forList(list);
+            prepared.reset(list);
+            prepared.quantizeQueryIfNecessary();
         }
         assertThat(reads.get(), equalTo(16));
         // the sixteen are all kept
         for (int list = 0; list < 16; list++) {
-            prepared.forList(list);
+            prepared.reset(list);
+            prepared.quantizeQueryIfNecessary();
         }
         assertThat(reads.get(), equalTo(16));
         // a seventeenth evicts the least recently used one, which then has to be quantized again
-        prepared.forList(16);
-        prepared.forList(0);
+        prepared.reset(16);
+        prepared.quantizeQueryIfNecessary();
+        prepared.reset(0);
+        prepared.quantizeQueryIfNecessary();
         assertThat(reads.get(), equalTo(18));
     }
 }

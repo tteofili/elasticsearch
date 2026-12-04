@@ -12,30 +12,40 @@ package org.elasticsearch.index.codec.vectors.diskbbq.quantize;
 import java.io.IOException;
 
 /**
- * The score of a vector in a posting list, which every scheme computes as one formula with different bookkeeping:
+ * The score of a vector in a posting list, which every scheme computes as one formula:
  * <pre>
- *   score = s * (alpha * r + beta * sigma + gamma) + l * kappa + o + omega
+ *   score = query exact part + vector exact part
+ *         + inner product weight * (vector step * dot with levels + vector lower * decoded sum)
  * </pre>
- * where {@code r} is the raw dot product of the code of the vector and the query's, {@code (s, sigma, l, o)} are the
- * {@link ScoreLanes} stored for the vector and {@code (alpha, beta, gamma, kappa, omega)} the {@link QueryScalars} of the
- * list. This is the scalar reference of what the scorers compute in bulk, and what they are tested against.
+ * It follows from an identity that holds exactly. Measure the query and the vector from the centroid of the list, as the
+ * query residual and the vector residual. The score of the dot product is the query's inner product with the centroid, plus
+ * the vector's inner product with the centroid minus the centroid's squared norm, plus the inner product of the two
+ * residuals. The squared distance is the squared norm of the query residual, plus that of the vector residual, minus twice
+ * the inner product of the two residuals. Everything except that inner product is exact: the query's share is the
+ * {@linkplain QueryTerms#exactPart() query exact part} and the vector's the {@linkplain VectorCorrections#exactPart vector exact
+ * part}, and the weight of the inner product ({@link QueryTerms#innerProductWeight}) is 1 or -2.
+ * <p>
+ * Quantization replaces the inner product of the two residuals by the inner product of the decoded vector, {@code lower + step *
+ * level}, and the decoded query. By bilinearity that is {@code step * dot with levels + lower * decoded sum}, where the dot with
+ * levels is the inner product of the decoded query and the vector's levels ({@link ListQuery#dotWithLevels}), the only
+ * thing a kernel computes from the codes, and the decoded sum is the sum of the decoded query ({@link QueryTerms#decodedSum}).
+ * <p>
+ * This is the scalar reference of what the scorers compute in bulk, and what they are tested against.
  */
 public final class CanonicalScorer {
 
     private CanonicalScorer() {}
 
-    public static float score(ScoreLanes lanes, QueryScalars query, float rawDot) {
-        return lanes.s * (query.alpha() * rawDot + query.beta() * lanes.sigma + query.gamma()) + lanes.l * query.kappa() + lanes.o + query
-            .omega();
+    public static float score(VectorCorrections vector, QueryTerms query, float dotWithLevels) {
+        float decodedInnerProduct = vector.step * dotWithLevels + vector.lower * query.decodedSum();
+        return query.exactPart() + vector.exactPart + query.innerProductWeight() * decodedInnerProduct;
     }
 
     /** The score of the {@code i}-th vector of the block that {@code encoder} holds, for the list that {@code query} is on. */
-    public static float score(DocEncoder encoder, int i, PreparedQuery query) throws IOException {
+    public static float score(DocEncoder encoder, int i, ListQuery query) throws IOException {
         int[] levels = new int[encoder.codeLength()];
-        DocLanes decodeLanes = new DocLanes();
-        encoder.read(i, levels, decodeLanes);
-        ScoreLanes lanes = new ScoreLanes();
-        encoder.scoreLanes(i, lanes);
-        return score(lanes, query.scalars(), query.rawDot(levels));
+        VectorCorrections vector = new VectorCorrections();
+        encoder.read(i, levels, vector);
+        return score(vector, query.terms(), query.dotWithLevels(levels));
     }
 }

@@ -27,10 +27,11 @@ import java.util.Random;
  * <p>
  * For each sample query the candidates that can reach the top after compression are the ones with the highest exact
  * scores, its {@link Pool}. Their compressed scores are drawn from the law of the paper's Lemma 3,
- * {@code centroidScore + gain * (alpha * A + r * B * xi)} with {@code (A, B)} from the codebook and {@code xi} one
- * coordinate of a uniform point of the sphere, and, if the query is quantized, an independent term for the error of the
- * query. The share of the true nearest neighbors among the top {@code eta * k} compressed scores is the recall after
- * reranking.
+ * {@code centroidScore + residualNorm * (queryAlongDirection * alongDirection + queryOrthogonalNorm * orthogonalNorm *
+ * sphereCoordinate)}, with the pair {@code (alongDirection, orthogonalNorm)} drawn from the codebook's
+ * {@link CodebookProfile} and {@code sphereCoordinate} one coordinate of a uniform point of the sphere, and, if the query is
+ * quantized, an independent term for the error of the query. The share of the true nearest neighbors among the top
+ * {@code oversamplingFactor * k} compressed scores is the recall after reranking.
  * <p>
  * The estimate is only to be trusted when the quantizer's rotation passes {@link IsotropyCheck}. It assumes candidates'
  * errors are independent and ignores candidates outside the pool, which can only make it optimistic.
@@ -45,16 +46,23 @@ public final class RecallEstimator {
      * The candidates of one query, in no particular order.
      *
      * @param centroidScore {@code <query, centroid>} of each candidate's posting list, exact
-     * @param gain the norm of each candidate's residual
-     * @param alpha the component of the latent query along the latent direction of the candidate
-     * @param r the norm of the rest of the latent query
+     * @param residualNorm the norm of each candidate's residual (its vector minus its centroid)
+     * @param queryAlongDirection the component of the latent query along the latent direction of the candidate
+     * @param queryOrthogonalNorm the norm of the rest of the latent query
      * @param isTrue whether the candidate is among the true nearest neighbors of the query in the whole corpus
      * @param queryError the norm of the quantization error of the query for the candidate's posting list, or {@code null}
      *                   when the query is not quantized
      */
-    public record Pool(float[] centroidScore, float[] gain, float[] alpha, float[] r, boolean[] isTrue, float[] queryError) {
+    public record Pool(
+        float[] centroidScore,
+        float[] residualNorm,
+        float[] queryAlongDirection,
+        float[] queryOrthogonalNorm,
+        boolean[] isTrue,
+        float[] queryError
+    ) {
         public int size() {
-            return gain.length;
+            return residualNorm.length;
         }
     }
 
@@ -82,142 +90,151 @@ public final class RecallEstimator {
         boolean[][] visitedClusters,
         boolean quantizedQuery
     ) throws IOException {
-        int nQueries = queryOrdinals.length;
+        int queryCount = queryOrdinals.length;
         int dimension = corpus.dimension();
         // the queries as one row-major matrix, so that a document is scored against all of them with one matrix-vector product
-        float[] queryMatrix = new float[nQueries * dimension];
-        float[][] projectedQuery = new float[nQueries][];
-        double[] projectedNormSq = new double[nQueries];
-        for (int q = 0; q < nQueries; q++) {
-            float[] query = queries.vectorValue(queryOrdinals[q]);
-            System.arraycopy(query, 0, queryMatrix, q * dimension, dimension);
-            projectedQuery[q] = quantizer.project(query);
-            projectedNormSq[q] = ESVectorUtil.dotProduct(projectedQuery[q], projectedQuery[q]);
+        float[] queryMatrix = new float[queryCount * dimension];
+        float[][] projectedQueries = new float[queryCount][];
+        double[] projectedQuerySquaredNorms = new double[queryCount];
+        for (int queryIndex = 0; queryIndex < queryCount; queryIndex++) {
+            float[] query = queries.vectorValue(queryOrdinals[queryIndex]);
+            System.arraycopy(query, 0, queryMatrix, queryIndex * dimension, dimension);
+            projectedQueries[queryIndex] = quantizer.project(query);
+            projectedQuerySquaredNorms[queryIndex] = ESVectorUtil.dotProduct(projectedQueries[queryIndex], projectedQueries[queryIndex]);
         }
-        Top[] truth = new Top[nQueries];
-        Top[] pool = new Top[nQueries];
-        for (int q = 0; q < nQueries; q++) {
-            truth[q] = new Top(k);
-            pool[q] = new Top(poolSize);
+        Top[] trueNeighbors = new Top[queryCount];
+        Top[] candidates = new Top[queryCount];
+        for (int queryIndex = 0; queryIndex < queryCount; queryIndex++) {
+            trueNeighbors[queryIndex] = new Top(k);
+            candidates[queryIndex] = new Top(poolSize);
         }
         // one read of each sampled vector, scored against every query
-        float[] scores = new float[nQueries];
-        for (int i = 0; i < corpus.size(); i++) {
-            ESVectorUtil.matrixVectorMultiply(queryMatrix, nQueries, dimension, corpus.vector(i), scores);
-            for (int q = 0; q < nQueries; q++) {
-                float score = scores[q];
-                truth[q].offer(score, i);
-                if (visitedClusters == null || visitedClusters[q][corpus.assignment()[i]]) {
-                    pool[q].offer(score, i);
+        float[] scores = new float[queryCount];
+        for (int sampleIndex = 0; sampleIndex < corpus.size(); sampleIndex++) {
+            ESVectorUtil.matrixVectorMultiply(queryMatrix, queryCount, dimension, corpus.vector(sampleIndex), scores);
+            for (int queryIndex = 0; queryIndex < queryCount; queryIndex++) {
+                float score = scores[queryIndex];
+                trueNeighbors[queryIndex].offer(score, sampleIndex);
+                if (visitedClusters == null || visitedClusters[queryIndex][corpus.assignment()[sampleIndex]]) {
+                    candidates[queryIndex].offer(score, sampleIndex);
                 }
             }
         }
-        List<Pool> pools = new ArrayList<>(nQueries);
+        List<Pool> pools = new ArrayList<>(queryCount);
         float[] query = new float[dimension];
         float[] residual = new float[dimension];
-        float[] latent = new float[quantizer.latentDimension()];
-        for (int q = 0; q < nQueries; q++) {
-            int[] ids = pool[q].ids();
-            int m = ids.length;
-            float[] centroidScore = new float[m];
-            float[] gain = new float[m];
-            float[] alpha = new float[m];
-            float[] r = new float[m];
-            boolean[] isTrue = new boolean[m];
-            float[] queryError = quantizedQuery ? new float[m] : null;
-            Map<Integer, Float> errors = new HashMap<>();
-            int[] truthIds = truth[q].ids();
-            System.arraycopy(queryMatrix, q * dimension, query, 0, dimension);
-            for (int p = 0; p < m; p++) {
-                int i = ids[p];
-                float[] centroid = corpus.centroid(i);
-                centroidScore[p] = ESVectorUtil.dotProduct(query, centroid);
-                System.arraycopy(corpus.vector(i), 0, residual, 0, dimension);
+        float[] latentResidual = new float[quantizer.latentDimension()];
+        for (int queryIndex = 0; queryIndex < queryCount; queryIndex++) {
+            int[] candidateIds = candidates[queryIndex].ids();
+            int candidateCount = candidateIds.length;
+            float[] centroidScore = new float[candidateCount];
+            float[] residualNorm = new float[candidateCount];
+            float[] queryAlongDirection = new float[candidateCount];
+            float[] queryOrthogonalNorm = new float[candidateCount];
+            boolean[] isTrue = new boolean[candidateCount];
+            float[] queryError = quantizedQuery ? new float[candidateCount] : null;
+            Map<Integer, Float> errorsByCluster = new HashMap<>();
+            int[] trueNeighborIds = trueNeighbors[queryIndex].ids();
+            System.arraycopy(queryMatrix, queryIndex * dimension, query, 0, dimension);
+            for (int candidate = 0; candidate < candidateCount; candidate++) {
+                int sampleIndex = candidateIds[candidate];
+                float[] centroid = corpus.centroid(sampleIndex);
+                centroidScore[candidate] = ESVectorUtil.dotProduct(query, centroid);
+                System.arraycopy(corpus.vector(sampleIndex), 0, residual, 0, dimension);
                 ESVectorUtil.linearCombination(-1f, centroid, 1f, residual);
-                float g = (float) Math.sqrt(ESVectorUtil.dotProduct(residual, residual));
-                gain[p] = g;
-                if (g > 0) {
-                    // alpha does not depend on the scale of the latent direction, so the residual is not normalized
-                    quantizer.project(residual, latent);
-                    double rho = Math.sqrt(ESVectorUtil.dotProduct(latent, latent));
-                    if (rho > 0) {
-                        alpha[p] = (float) (ESVectorUtil.dotProduct(projectedQuery[q], latent) / rho);
+                residualNorm[candidate] = (float) Math.sqrt(ESVectorUtil.dotProduct(residual, residual));
+                if (residualNorm[candidate] > 0) {
+                    // the component along the latent direction does not depend on its scale, so the residual is not normalized
+                    quantizer.project(residual, latentResidual);
+                    double retainedNorm = Math.sqrt(ESVectorUtil.dotProduct(latentResidual, latentResidual));
+                    if (retainedNorm > 0) {
+                        queryAlongDirection[candidate] = (float) (ESVectorUtil.dotProduct(projectedQueries[queryIndex], latentResidual)
+                            / retainedNorm);
                     }
                 }
-                r[p] = (float) Math.sqrt(Math.max(0, projectedNormSq[q] - (double) alpha[p] * alpha[p]));
-                for (int t : truthIds) {
-                    if (t == i) {
-                        isTrue[p] = true;
+                queryOrthogonalNorm[candidate] = (float) Math.sqrt(
+                    Math.max(
+                        0,
+                        projectedQuerySquaredNorms[queryIndex] - (double) queryAlongDirection[candidate] * queryAlongDirection[candidate]
+                    )
+                );
+                for (int trueNeighborId : trueNeighborIds) {
+                    if (trueNeighborId == sampleIndex) {
+                        isTrue[candidate] = true;
                     }
                 }
                 if (quantizedQuery) {
-                    int cluster = corpus.assignment()[i];
-                    Float known = errors.get(cluster);
+                    int cluster = corpus.assignment()[sampleIndex];
+                    Float known = errorsByCluster.get(cluster);
                     if (known == null) {
                         known = (float) quantizer.queryError(query, corpus.centroids().centroid(cluster));
-                        errors.put(cluster, known);
+                        errorsByCluster.put(cluster, known);
                     }
-                    queryError[p] = known;
+                    queryError[candidate] = known;
                 }
             }
-            pools.add(new Pool(centroidScore, gain, alpha, r, isTrue, queryError));
+            pools.add(new Pool(centroidScore, residualNorm, queryAlongDirection, queryOrthogonalNorm, isTrue, queryError));
         }
         return pools;
     }
 
     /**
-     * Estimates recall@k after reranking the top {@code eta * k} compressed candidates.
+     * Estimates recall@k after reranking the top {@code oversamplingFactor * k} compressed candidates.
      *
-     * @param etas the oversampling factors to estimate for
+     * @param oversamplingFactors the oversampling factors to estimate for
      * @param latentDimension {@link DistortionRateQuantizer#latentDimension()}
-     * @return the estimated recall for each of {@code etas}, averaged over the pools and {@code draws} draws
+     * @return the estimated recall for each of the {@code oversamplingFactors}, averaged over the pools and {@code draws} draws
      */
     public static double[] estimate(
         CodebookProfile profile,
         List<Pool> pools,
-        int[] etas,
+        int[] oversamplingFactors,
         int k,
         int latentDimension,
         int draws,
         long seed
     ) {
-        double[] recall = new double[etas.length];
-        double sqrtD = Math.sqrt(latentDimension - 1.0);
-        for (int q = 0; q < pools.size(); q++) {
-            Pool pool = pools.get(q);
-            Random random = new Random(seed + q);
-            int m = pool.size();
-            long[] keys = new long[m];
-            double[] hits = new double[etas.length];
-            for (int t = 0; t < draws; t++) {
-                for (int p = 0; p < m; p++) {
-                    int s = random.nextInt(profile.size());
-                    double a = profile.a()[s];
-                    double b = profile.b()[s];
-                    double xi = random.nextGaussian() / sqrtD; // one coordinate of a uniform point of the sphere
-                    double g = pool.gain()[p];
-                    double score = pool.centroidScore()[p] + g * (pool.alpha()[p] * a + pool.r()[p] * b * xi);
+        double[] recall = new double[oversamplingFactors.length];
+        double sqrtDegreesOfFreedom = Math.sqrt(latentDimension - 1.0);
+        for (int poolIndex = 0; poolIndex < pools.size(); poolIndex++) {
+            Pool pool = pools.get(poolIndex);
+            Random random = new Random(seed + poolIndex);
+            int candidateCount = pool.size();
+            long[] rankKeys = new long[candidateCount];
+            double[] hits = new double[oversamplingFactors.length];
+            for (int draw = 0; draw < draws; draw++) {
+                for (int candidate = 0; candidate < candidateCount; candidate++) {
+                    int profileIndex = random.nextInt(profile.size());
+                    double alongDirection = profile.alongDirection()[profileIndex];
+                    double orthogonalNorm = profile.orthogonalNorm()[profileIndex];
+                    // one coordinate of a uniform point of the sphere
+                    double sphereCoordinate = random.nextGaussian() / sqrtDegreesOfFreedom;
+                    double residualNorm = pool.residualNorm()[candidate];
+                    double score = pool.centroidScore()[candidate] + residualNorm * (pool.queryAlongDirection()[candidate] * alongDirection
+                        + pool.queryOrthogonalNorm()[candidate] * orthogonalNorm * sphereCoordinate);
                     if (pool.queryError() != null) {
-                        score += g * Math.sqrt(a * a + b * b) * pool.queryError()[p] / Math.sqrt(latentDimension) * random.nextGaussian();
+                        double reconstructionNorm = Math.sqrt(alongDirection * alongDirection + orthogonalNorm * orthogonalNorm);
+                        score += residualNorm * reconstructionNorm * pool.queryError()[candidate] / Math.sqrt(latentDimension) * random
+                            .nextGaussian();
                     }
-                    keys[p] = rankKey((float) score, p);
+                    rankKeys[candidate] = rankKey((float) score, candidate);
                 }
-                Arrays.sort(keys);
-                for (int e = 0; e < etas.length; e++) {
-                    int limit = Math.min(etas[e] * k, m);
-                    for (int j = 0; j < limit; j++) {
-                        if (pool.isTrue()[(int) keys[j]]) {
-                            hits[e]++;
+                Arrays.sort(rankKeys);
+                for (int factorIndex = 0; factorIndex < oversamplingFactors.length; factorIndex++) {
+                    int limit = Math.min(oversamplingFactors[factorIndex] * k, candidateCount);
+                    for (int rank = 0; rank < limit; rank++) {
+                        if (pool.isTrue()[(int) rankKeys[rank]]) {
+                            hits[factorIndex]++;
                         }
                     }
                 }
             }
-            for (int e = 0; e < etas.length; e++) {
-                recall[e] += hits[e] / (draws * (double) k);
+            for (int factorIndex = 0; factorIndex < oversamplingFactors.length; factorIndex++) {
+                recall[factorIndex] += hits[factorIndex] / (draws * (double) k);
             }
         }
-        for (int e = 0; e < etas.length; e++) {
-            recall[e] /= pools.size();
+        for (int factorIndex = 0; factorIndex < oversamplingFactors.length; factorIndex++) {
+            recall[factorIndex] /= pools.size();
         }
         return recall;
     }

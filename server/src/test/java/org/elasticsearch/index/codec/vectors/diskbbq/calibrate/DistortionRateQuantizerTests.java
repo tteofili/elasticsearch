@@ -65,7 +65,7 @@ public class DistortionRateQuantizerTests extends ESTestCase {
             assertTrue(name, reconstructions[1].isEmpty());
             assertThat(name, reconstructions[0].cosine(), greaterThan(0.0));
             assertThat(name, reconstructions[0].cosine(), lessThanOrEqualTo(1.0 + 1e-6));
-            assertThat(name, reconstructions[0].b(), greaterThanOrEqualTo(0.0));
+            assertThat(name, reconstructions[0].orthogonalNorm(), greaterThanOrEqualTo(0.0));
             float[] query = q.sampleResidual(random);
             float[] centroid = q.sampleResidual(random);
             double error = q.queryError(query, centroid);
@@ -94,41 +94,46 @@ public class DistortionRateQuantizerTests extends ESTestCase {
             AshDistortionRateQuantizer q = AshDistortionRateQuantizer.random(DIM, bits, 4, 5);
             CodebookProfile profile = CodebookProfile.sample(q, 500, 2);
             for (int i = 0; i < profile.size(); i++) {
-                double a = profile.a()[i];
-                double b = profile.b()[i];
+                double a = profile.alongDirection()[i];
+                double b = profile.orthogonalNorm()[i];
                 assertThat(a * a + b * b, closeTo(1.0, 1e-3)); // the reconstruction has the norm of the residual
             }
         }
     }
 
-    public void testOsqGainFollowsTheClosedForm() throws IOException {
-        // after a rotation OSQ's gain is C / (lambda + (1 - lambda) C^2) times the norm, so A = C^2 / (lambda + (1 - lambda) C^2)
+    public void testOsqReconstructionFollowsTheClosedForm() throws IOException {
+        // after a rotation OSQ's reconstruction length is C / (intervalLossWeight + (1 - intervalLossWeight) cosine^2) times the norm, so
+        // the along-direction part is cosine^2 / (intervalLossWeight + (1 - intervalLossWeight) cosine^2)
         // (the interval is the optimum for the code, which is exactly the case at one bit)
-        for (float lambda : new float[] { 0.1f, 1.0f }) {
-            OsqDistortionRateQuantizer q = osq(DIM, 1, lambda, RotationKind.HAAR, haar(DIM, 9));
+        for (float intervalLossWeight : new float[] { 0.1f, 1.0f }) {
+            OsqDistortionRateQuantizer q = osq(DIM, 1, intervalLossWeight, RotationKind.HAAR, haar(DIM, 9));
             Random random = new Random(4);
             float[][] residuals = new float[1500][];
             for (int i = 0; i < residuals.length; i++) {
                 residuals[i] = q.sampleResidual(random);
             }
-            double meanA = 0;
+            double meanAlongDirection = 0;
             double meanClosedForm = 0;
             DistortionRateQuantizer.Reconstruction[] reconstructions = q.reconstruct(residualsOf(residuals));
             for (DistortionRateQuantizer.Reconstruction r : reconstructions) {
-                double c = r.cosine();
-                meanA += r.a();
-                meanClosedForm += c * c / (lambda + (1 - lambda) * c * c);
+                double cosine = r.cosine();
+                meanAlongDirection += r.alongDirection();
+                meanClosedForm += cosine * cosine / (intervalLossWeight + (1 - intervalLossWeight) * cosine * cosine);
             }
-            assertThat("lambda " + lambda, meanA / reconstructions.length, closeTo(meanClosedForm / reconstructions.length, 0.015));
+            assertThat(
+                "intervalLossWeight " + intervalLossWeight,
+                meanAlongDirection / reconstructions.length,
+                closeTo(meanClosedForm / reconstructions.length, 0.015)
+            );
         }
-        // lambda 1 shrinks the reconstruction by cos^2 = 2/pi, lambda 0.1 nearly restores the norm
-        assertThat(meanA(1.0f), closeTo(2 / Math.PI, 0.02));
-        assertThat(meanA(0.1f), greaterThan(0.9));
-        assertThat(meanA(0.1f), lessThan(1.0));
+        // intervalLossWeight 1 shrinks the reconstruction by cos^2 = 2/pi, intervalLossWeight 0.1 nearly restores the norm
+        assertThat(meanAlongDirection(1.0f), closeTo(2 / Math.PI, 0.02));
+        assertThat(meanAlongDirection(0.1f), greaterThan(0.9));
+        assertThat(meanAlongDirection(0.1f), lessThan(1.0));
     }
 
-    private static double meanA(float lambda) throws IOException {
-        return mean(CodebookProfile.sample(osq(DIM, 1, lambda, RotationKind.HAAR, haar(DIM, 9)), 1000, 6).a());
+    private static double meanAlongDirection(float intervalLossWeight) throws IOException {
+        return mean(CodebookProfile.sample(osq(DIM, 1, intervalLossWeight, RotationKind.HAAR, haar(DIM, 9)), 1000, 6).alongDirection());
     }
 
     private static double mean(float[] v) {
